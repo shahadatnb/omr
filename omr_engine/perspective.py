@@ -269,6 +269,49 @@ def warp_sheet(image, corners, output_size=(794, 1123)):
     return warped
 
 
+def estimate_sheet_dimensions(image, corners=None, max_dim=1400, min_short_dim=500):
+    """
+    ইমেজ (এবং কোণার মার্কার) থেকে টেমপ্লেটের আদর্শ প্রস্থ, উচ্চতা ও ওরিয়েন্টেশন নির্ণয় করো।
+
+    Returns:
+        tuple: (width, height, orientation, corners)
+    """
+    if image is None or image.size == 0:
+        return 794, 1123, 'portrait', None
+
+    if corners is None:
+        corners = find_corner_markers(image)
+
+    if corners and len(corners) == 4:
+        tl, tr, bl, br = [np.array(p, dtype=np.float64) for p in corners]
+        top_w = np.linalg.norm(tr - tl)
+        bot_w = np.linalg.norm(br - bl)
+        left_h = np.linalg.norm(bl - tl)
+        right_h = np.linalg.norm(br - tr)
+        raw_w = max(1.0, (top_w + bot_w) / 2.0)
+        raw_h = max(1.0, (left_h + right_h) / 2.0)
+    else:
+        img_h, img_w = image.shape[:2]
+        raw_w, raw_h = float(img_w), float(img_h)
+
+    long_side = max(raw_w, raw_h)
+    short_side = min(raw_w, raw_h)
+
+    if long_side > 1600:
+        scale = max_dim / long_side
+    elif short_side < min_short_dim:
+        scale = min_short_dim / short_side
+        if long_side * scale > 1800:
+            scale = 1800.0 / long_side
+    else:
+        scale = 1.0
+
+    w = max(100, int(round(raw_w * scale)))
+    h = max(100, int(round(raw_h * scale)))
+    orientation = 'landscape' if w > h else 'portrait'
+    return w, h, orientation, corners
+
+
 def preprocess_image(image):
     """
     Image preprocessing — noise reduction এবং contrast enhancement।

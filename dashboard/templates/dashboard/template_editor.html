@@ -181,6 +181,10 @@
                     <button type="button" class="btn btn-outline-secondary btn-sm" onclick="swapDimensions()" title="প্রস্থ এবং উচ্চতা অদলবদল (Swap W/H) করুন">
                         <i class="fa fa-exchange-alt"></i>
                     </button>
+                    <div class="form-check form-switch mb-0 ms-1" title="নমুনা শিট আপলোডের সময় ইমেজের আসল অনুপাত অনুযায়ী সাইজ অটো-সেট করুন">
+                        <input class="form-check-input" type="checkbox" id="autoSizeOnSample" checked>
+                        <label class="form-check-label small text-muted" for="autoSizeOnSample">অটো</label>
+                    </div>
                 </div>
 
                 <span class="badge bg-secondary" id="orientationBadge">পোর্ট্রেট</span>
@@ -499,8 +503,14 @@
 
                     <div class="mb-2">
                         <label class="form-label fw-bold">নমুনা ওএমআর শিটের ছবি (ঐচ্ছিক কিন্তু বাঞ্ছনীয়)</label>
-                        <input type="file" class="form-control" name="wizard_sample_image" accept="image/*">
-                        <div class="form-text">আপনার নতুন ওএমআর শিটের একটি স্পষ্ট বা স্ক্যান করা ছবি দিলে ক্যানভাসে সরাসরি বসানো যাবে।</div>
+                        <input type="file" class="form-control" name="wizard_sample_image" id="wizardSampleImage" accept="image/*" onchange="onWizardSampleImageChange(this)">
+                        <div class="form-check mt-2">
+                            <input class="form-check-input" type="checkbox" name="wizard_auto_size" id="wizardAutoSize" checked>
+                            <label class="form-check-label small fw-semibold text-primary" for="wizardAutoSize">
+                                আপলোডকৃত ইমেজ থেকে অটো সাইজ নিন (কোণার মার্কারের অনুপাত অনুযায়ী)
+                            </label>
+                        </div>
+                        <div class="form-text" id="wizardSampleHint">আপনার নতুন ওএমআর শিটের একটি স্পষ্ট বা স্ক্যান করা ছবি দিলে ক্যানভাসে সরাসরি বসানো যাবে এবং সাইজ অটো-ডিটেক্ট হবে।</div>
                     </div>
                 </div>
                 <div class="modal-footer bg-light">
@@ -1542,8 +1552,10 @@ async function uploadSampleSheet(input) {
     msgBox.innerHTML = '<i class="fa fa-spinner fa-spin me-2"></i> নমুনা শিট আপলোড হচ্ছে এবং Perspective Correction করা হচ্ছে...';
 
     const formData = new FormData();
+    const useAutoSize = document.getElementById('autoSizeOnSample')?.checked ?? true;
     formData.append('sample_image', file);
     formData.append('template_filename', "{{ current_template_filename }}");
+    formData.append('auto_size', useAutoSize ? '1' : '0');
     formData.append('width', document.getElementById('dim_width').value);
     formData.append('height', document.getElementById('dim_height').value);
 
@@ -1555,8 +1567,13 @@ async function uploadSampleSheet(input) {
         });
         const data = await resp.json();
         if (data.success) {
+            if (useAutoSize && data.width && data.height) {
+                document.getElementById('dim_width').value = data.width;
+                document.getElementById('dim_height').value = data.height;
+                applyCanvasDimensions();
+            }
             alertBox.className = 'alert alert-success py-2 d-flex align-items-center mb-3';
-            msgBox.innerHTML = `<i class="fa fa-check-circle me-2"></i> ${data.message} এখন গ্রিডের সাথে বাবলগুলো মিলিয়ে নিন বা 'অটো ডিটেক্ট' বাটনে চাপুন।`;
+            msgBox.innerHTML = `<i class="fa fa-check-circle me-2"></i> ${data.message} (${data.width || ''}×${data.height || ''} px) এখন গ্রিডের সাথে বাবলগুলো মিলিয়ে নিন বা 'অটো ডিটেক্ট' বাটনে চাপুন।`;
             bgImage.src = data.sample_url;
         } else {
             alertBox.className = 'alert alert-danger py-2 d-flex align-items-center mb-3';
@@ -1793,6 +1810,44 @@ function onWizardOrientationChange(val) {
         document.getElementById('wizardWidth').value = 794;
         document.getElementById('wizardHeight').value = 1123;
     }
+}
+
+function onWizardSampleImageChange(input) {
+    if (!input.files || !input.files[0]) return;
+    const autoCheck = document.getElementById('wizardAutoSize');
+    if (autoCheck && !autoCheck.checked) return;
+
+    const url = URL.createObjectURL(input.files[0]);
+    const img = new Image();
+    img.onload = function() {
+        const rawW = img.naturalWidth || 794;
+        const rawH = img.naturalHeight || 1123;
+        const orientSel = document.getElementById('wizardOrientationSelect');
+        if (orientSel) {
+            orientSel.value = rawW > rawH ? 'landscape' : 'portrait';
+        }
+        let w = rawW, h = rawH;
+        const longSide = Math.max(rawW, rawH);
+        const shortSide = Math.min(rawW, rawH);
+        if (longSide > 1600) {
+            const scale = 1400 / longSide;
+            w = Math.round(rawW * scale);
+            h = Math.round(rawH * scale);
+        } else if (shortSide < 500) {
+            let scale = 500 / shortSide;
+            if (longSide * scale > 1800) scale = 1800 / longSide;
+            w = Math.round(rawW * scale);
+            h = Math.round(rawH * scale);
+        }
+        document.getElementById('wizardWidth').value = w;
+        document.getElementById('wizardHeight').value = h;
+        const hint = document.getElementById('wizardSampleHint');
+        if (hint) {
+            hint.innerHTML = `<span class="text-success fw-semibold">ইমেজ সাইজ শনাক্ত হয়েছে: ${rawW}×${rawH} px (প্রাথমিক ক্যানভাস: ${w}×${h} px; সেভ করার সময় কোণার মার্কার অনুযায়ী আরও নিখুঁত করা হবে)।</span>`;
+        }
+        URL.revokeObjectURL(url);
+    };
+    img.src = url;
 }
 
 function getCookie(name) {

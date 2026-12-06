@@ -796,6 +796,7 @@ def template_editor(request):
                 w_orientation = request.POST.get('wizard_orientation', 'portrait')
                 w_width = int(request.POST.get('wizard_width') or (794 if w_orientation == 'portrait' else 1123))
                 w_height = int(request.POST.get('wizard_height') or (1123 if w_orientation == 'portrait' else 794))
+                w_auto_size = request.POST.get('wizard_auto_size') in ('on', '1', 'true')
                 w_total_q = int(request.POST.get('wizard_total_q') or 100)
                 w_cols = int(request.POST.get('wizard_cols') or 4)
                 w_roll_digits = int(request.POST.get('wizard_roll_digits') or 6)
@@ -809,11 +810,14 @@ def template_editor(request):
                     f = request.FILES['wizard_sample_image']
                     import cv2
                     import numpy as np
-                    from omr_engine.perspective import find_corner_markers, warp_sheet
+                    from omr_engine.perspective import find_corner_markers, warp_sheet, estimate_sheet_dimensions
                     file_bytes = np.frombuffer(f.read(), np.uint8)
                     img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
                     if img is not None:
-                        corners = find_corner_markers(img)
+                        if w_auto_size:
+                            w_width, w_height, w_orientation, corners = estimate_sheet_dimensions(img)
+                        else:
+                            corners = find_corner_markers(img)
                         if corners:
                             warped = warp_sheet(img, corners, output_size=(w_width, w_height))
                         else:
@@ -981,7 +985,7 @@ def template_upload_sample_ajax(request):
         import time
         import cv2
         import numpy as np
-        from omr_engine.perspective import find_corner_markers, warp_sheet
+        from omr_engine.perspective import find_corner_markers, warp_sheet, estimate_sheet_dimensions
 
         # Read uploaded image into memory
         file_bytes = np.frombuffer(f.read(), np.uint8)
@@ -989,27 +993,33 @@ def template_upload_sample_ajax(request):
         if img is None:
             return JsonResponse({'success': False, 'error': 'ছবিটি পড়া সম্ভব হয়নি। সঠিক ইমেজ ফাইল দিন।'}, status=400)
 
-        # Determine target dimensions (portrait 794x1123, landscape 1123x794, or custom)
+        auto_size = request.POST.get('auto_size') in ('1', 'true', 'on')
+
+        # Determine target dimensions (auto-detect or explicit/template)
         target_w = 794
         target_h = 1123
-        try:
-            if request.POST.get('width') and request.POST.get('height'):
-                target_w = int(request.POST['width'])
-                target_h = int(request.POST['height'])
-            else:
-                template_file_path = get_template_path(template_filename)
-                if template_file_path.exists():
-                    with open(template_file_path, 'r', encoding='utf-8') as tf:
-                        t_data = json.load(tf)
-                    dims = t_data.get('dimensions', {})
-                    if dims.get('width') and dims.get('height'):
-                        target_w = int(dims['width'])
-                        target_h = int(dims['height'])
-        except Exception:
-            pass
+        detected_orientation = None
+        if auto_size:
+            target_w, target_h, detected_orientation, corners = estimate_sheet_dimensions(img)
+        else:
+            try:
+                if request.POST.get('width') and request.POST.get('height'):
+                    target_w = int(request.POST['width'])
+                    target_h = int(request.POST['height'])
+                else:
+                    template_file_path = get_template_path(template_filename)
+                    if template_file_path.exists():
+                        with open(template_file_path, 'r', encoding='utf-8') as tf:
+                            t_data = json.load(tf)
+                        dims = t_data.get('dimensions', {})
+                        if dims.get('width') and dims.get('height'):
+                            target_w = int(dims['width'])
+                            target_h = int(dims['height'])
+            except Exception:
+                pass
+            corners = find_corner_markers(img)
 
-        # Detect corners and warp
-        corners = find_corner_markers(img)
+        # Warp or resize
         corners_found = False
         if corners:
             warped = warp_sheet(img, corners, output_size=(target_w, target_h))
@@ -1032,8 +1042,12 @@ def template_upload_sample_ajax(request):
                 with open(template_file_path, 'r', encoding='utf-8') as tf:
                     t_data = json.load(tf)
                 t_data['sample_image'] = sample_rel_url
+                if auto_size:
+                    t_data['dimensions'] = {'width': target_w, 'height': target_h}
+                    t_data['orientation'] = detected_orientation
                 with open(template_file_path, 'w', encoding='utf-8') as tf:
                     json.dump(t_data, tf, indent=2, ensure_ascii=False)
+                _TEMPLATE_DATA_CACHE.clear()
             except Exception as e:
                 logger.warning(f"Could not update template JSON with sample_image: {e}")
 
@@ -1043,6 +1057,9 @@ def template_upload_sample_ajax(request):
             'success': True,
             'sample_url': f"{sample_rel_url}?v={ts}",
             'corners_found': corners_found,
+            'width': target_w,
+            'height': target_h,
+            'orientation': detected_orientation or ('landscape' if target_w > target_h else 'portrait'),
             'message': msg
         })
     except Exception as e:
@@ -1133,7 +1150,7 @@ def template_test_ajax(request):
             temp_template_path = tf.name
 
         try:
-            res = process_sheet(str(sample_path), temp_template_path, debug=True)
+            res = process_sheet(str(sample_path), temp_template_path, debug=True, skip_warp=True)
             # Pick first 15 answers for textual display, and return all answers for visual overlay
             all_answers = {str(k): v for k, v in res.get('answers', {}).items()}
             answers_sample = {str(k): res['answers'][k] for k in list(res['answers'].keys())[:15]} if res.get('answers') else {}

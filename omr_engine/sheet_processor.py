@@ -26,7 +26,7 @@ from .scorer import calculate_score, calculate_score_per_question
 logger = logging.getLogger(__name__)
 
 
-def process_sheet(image_path, template_path, answer_key=None, debug=False):
+def process_sheet(image_path, template_path, answer_key=None, debug=False, skip_warp=False):
     """
     একটি OMR শিট সম্পূর্ণভাবে প্রসেস করো।
 
@@ -107,20 +107,28 @@ def process_sheet(image_path, template_path, answer_key=None, debug=False):
         else:
             output_size = tuple(template.get('output_size', [794, 1123]))
 
-        cm_cfg = template.get('corner_markers', {})
-        min_area = cm_cfg.get('min_area', 150)
-        max_area = cm_cfg.get('max_area', 2500)
-        aspect_tol = cm_cfg.get('aspect_tolerance', 0.4)
-        corners = find_corner_markers(image, min_area=min_area, max_area=max_area, aspect_tolerance=aspect_tol)
-
-        if corners:
-            warped = warp_sheet(image, corners, output_size=output_size)
+        if skip_warp:
+            if (image.shape[1], image.shape[0]) == output_size:
+                warped = image.copy()
+            else:
+                warped = cv2.resize(image, output_size)
             result['corners_found'] = True
-            logger.info("Perspective correction successful")
+            logger.info("Skipping perspective correction (already warped)")
         else:
-            # Fallback: corner না পেলে resize করে চালিয়ে যাও
-            warped = cv2.resize(image, output_size)
-            logger.warning("Corner markers not found — using resize fallback")
+            cm_cfg = template.get('corner_markers', {})
+            min_area = cm_cfg.get('min_area', 150)
+            max_area = cm_cfg.get('max_area', 2500)
+            aspect_tol = cm_cfg.get('aspect_tolerance', 0.4)
+            corners = find_corner_markers(image, min_area=min_area, max_area=max_area, aspect_tolerance=aspect_tol)
+
+            if corners:
+                warped = warp_sheet(image, corners, output_size=output_size)
+                result['corners_found'] = True
+                logger.info("Perspective correction successful")
+            else:
+                # Fallback: corner না পেলে resize করে চালিয়ে যাও
+                warped = cv2.resize(image, output_size)
+                logger.warning("Corner markers not found — using resize fallback")
 
         # Image preprocessing (optional — accuracy improve করতে)
         # warped = preprocess_image(warped)  # uncomment if needed
